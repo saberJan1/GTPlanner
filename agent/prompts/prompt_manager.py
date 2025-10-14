@@ -3,14 +3,28 @@
 
 提供统一的多语言提示词加载、缓存和管理功能。
 集成现有的language_detection.py，实现动态语言切换。
+集成AI增强功能，提供智能Prompt优化。
 """
 
 import importlib
 from typing import Dict, Optional, Any, Union
 from functools import lru_cache
+import logging
 
 from utils.language_detection import LanguageDetector, SupportedLanguage
 from .prompt_types import PromptTypeRegistry
+
+# AI增强功能导入
+try:
+    from agent.ai_enhancement.prompt_optimizer import PromptOptimizer
+    from agent.ai_enhancement.context_enhancer import ContextEnhancer
+    from agent.ai_enhancement.types import OptimizationConfig, ContextAwarenessConfig
+    from agent.ai_enhancement.config import AIEnhancementConfig
+    AI_ENHANCEMENT_AVAILABLE = True
+except ImportError:
+    AI_ENHANCEMENT_AVAILABLE = False
+
+logger = logging.getLogger(__name__)
 
 
 class PromptManager:
@@ -20,19 +34,52 @@ class PromptManager:
         self.language_detector = LanguageDetector()
         self._template_cache: Dict[str, Dict[str, str]] = {}
         self._default_language = SupportedLanguage.CHINESE
+        
+        # AI增强功能初始化
+        self._ai_enhancement_enabled = AI_ENHANCEMENT_AVAILABLE
+        if self._ai_enhancement_enabled:
+            try:
+                self._ai_config = AIEnhancementConfig()
+                self._prompt_optimizer = PromptOptimizer(
+                    OptimizationConfig(
+                        enable_intent_analysis=self._ai_config.prompt_optimizer.enable_intent_analysis,
+                        enable_context_enhancement=self._ai_config.prompt_optimizer.enable_context_enhancement,
+                        enable_quality_assessment=self._ai_config.prompt_optimizer.enable_quality_assessment
+                    )
+                ) if self._ai_config.prompt_optimizer.enabled else None
+                self._context_enhancer = ContextEnhancer(
+                    ContextAwarenessConfig(
+                        enable_user_preference_learning=self._ai_config.context_awareness.enable_user_preference_learning,
+                        enable_project_feature_extraction=self._ai_config.context_awareness.enable_project_feature_extraction,
+                        enable_intelligent_recommendations=self._ai_config.context_awareness.enable_intelligent_recommendations
+                    )
+                ) if self._ai_config.context_awareness.enabled else None
+                logger.info("AI enhancement features initialized successfully")
+            except Exception as e:
+                logger.warning(f"Failed to initialize AI enhancement features: {e}")
+                self._ai_enhancement_enabled = False
+                self._prompt_optimizer = None
+                self._context_enhancer = None
+        else:
+            self._prompt_optimizer = None
+            self._context_enhancer = None
     
     def get_prompt(self,
                    prompt_type: Union[str, Any],
                    language: Optional[Union[SupportedLanguage, str]] = None,
                    user_input: Optional[str] = None,
+                   enable_ai_enhancement: bool = True,
+                   user_context: Optional[Dict[str, Any]] = None,
                    **kwargs) -> str:
         """
-        获取指定类型和语言的提示词模板
+        获取指定类型和语言的提示词模板（支持AI增强）
 
         Args:
             prompt_type: 提示词类型（枚举或字符串）
             language: 目标语言，支持 SupportedLanguage 枚举或字符串（如 'zh', 'en'）
             user_input: 用户输入，用于语言检测（仅在language为None时使用）
+            enable_ai_enhancement: 是否启用AI增强功能
+            user_context: 用户上下文信息，用于AI增强
             **kwargs: 模板参数，用于格式化提示词
 
         Returns:
@@ -41,17 +88,41 @@ class PromptManager:
         # 确定目标语言
         target_language = self._determine_language(language, user_input)
         
-        # 获取提示词模板
+        # 获取基础提示词模板
         template = self._get_template(prompt_type, target_language)
         
         # 格式化模板
         if kwargs:
             try:
-                return template.format(**kwargs)
+                formatted_template = template.format(**kwargs)
             except KeyError as e:
                 raise ValueError(f"Missing template parameter: {e}")
+        else:
+            formatted_template = template
         
-        return template
+        # AI增强处理
+        if (enable_ai_enhancement and 
+            self._ai_enhancement_enabled and 
+            self._prompt_optimizer and 
+            user_input):
+            try:
+                # 使用AI增强功能优化prompt
+                optimization_result = self._prompt_optimizer.optimize(
+                    formatted_template,
+                    user_input=user_input,
+                    user_context=user_context or {}
+                )
+                
+                if optimization_result.success:
+                    logger.debug(f"AI enhancement applied: {optimization_result.optimization_reasons}")
+                    return optimization_result.optimized_prompt
+                else:
+                    logger.debug(f"AI enhancement skipped: {optimization_result.optimization_reasons}")
+                    
+            except Exception as e:
+                logger.warning(f"AI enhancement failed, using original prompt: {e}")
+        
+        return formatted_template
     
     def _determine_language(self,
                           explicit_language: Optional[Union[SupportedLanguage, str]],
@@ -141,6 +212,64 @@ class PromptManager:
                 class_parts.append(part.capitalize())
         return ''.join(class_parts) + "Templates"
     
+    def get_enhanced_context(self, 
+                           user_input: str,
+                           current_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        获取AI增强的上下文信息
+        
+        Args:
+            user_input: 用户输入
+            current_context: 当前上下文
+            
+        Returns:
+            增强后的上下文信息
+        """
+        if not (self._ai_enhancement_enabled and self._context_enhancer):
+            return current_context or {}
+            
+        try:
+            enhanced_context = self._context_enhancer.enhance_context(
+                user_input=user_input,
+                current_context=current_context or {}
+            )
+            
+            logger.debug(f"Context enhanced with: {enhanced_context.enhancement_reasons}")
+            return enhanced_context.enhanced_context
+            
+        except Exception as e:
+            logger.warning(f"Context enhancement failed: {e}")
+            return current_context or {}
+    
+    def is_ai_enhancement_enabled(self) -> bool:
+        """检查AI增强功能是否可用"""
+        return self._ai_enhancement_enabled
+    
+    def get_ai_enhancement_stats(self) -> Dict[str, Any]:
+        """获取AI增强功能的统计信息"""
+        if not self._ai_enhancement_enabled:
+            return {"enabled": False, "reason": "AI enhancement not available"}
+            
+        stats = {"enabled": True}
+        
+        if self._prompt_optimizer:
+            stats["prompt_optimizer"] = {
+                "enabled": True,
+                "cache_stats": getattr(self._prompt_optimizer, 'get_cache_stats', lambda: {})()
+            }
+        else:
+            stats["prompt_optimizer"] = {"enabled": False}
+            
+        if self._context_enhancer:
+            stats["context_enhancer"] = {
+                "enabled": True,
+                "cache_stats": getattr(self._context_enhancer, 'get_cache_stats', lambda: {})()
+            }
+        else:
+            stats["context_enhancer"] = {"enabled": False}
+            
+        return stats
+    
     def set_default_language(self, language: SupportedLanguage):
         """设置默认语言"""
         self._default_language = language
@@ -175,14 +304,20 @@ def get_prompt_manager() -> PromptManager:
 def get_prompt(prompt_type: Any,
                language: Optional[Union[SupportedLanguage, str]] = None,
                user_input: Optional[str] = None,
+               enable_ai_enhancement: bool = True,
+               user_context: Optional[Dict[str, Any]] = None,
                **kwargs) -> str:
     """
-    便捷的提示词获取函数
+    便捷的提示词获取函数（支持AI增强）
 
     Args:
         prompt_type: 提示词类型
         language: 目标语言，支持 SupportedLanguage 枚举或字符串（如 'zh', 'en'）
         user_input: 用户输入，用于语言检测
+        enable_ai_enhancement: 是否启用AI增强功能
+        user_context: 用户上下文信息，用于AI增强
         **kwargs: 模板参数
     """
-    return get_prompt_manager().get_prompt(prompt_type, language, user_input, **kwargs)
+    return get_prompt_manager().get_prompt(
+        prompt_type, language, user_input, enable_ai_enhancement, user_context, **kwargs
+    )

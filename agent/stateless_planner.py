@@ -10,16 +10,27 @@
 3. 独立执行：每次调用都是完全独立的
 4. 错误隔离：异常不影响其他请求的处理
 5. 原生流式：内置流式响应支持，现代化用户体验
+6. AI增强：集成智能Prompt优化和上下文感知功能
 """
 
 import asyncio
 from typing import Optional
+import logging
 
 from .context_types import AgentContext, AgentResult
 from .pocketflow_factory import PocketFlowSharedFactory
 from .flows.react_orchestrator_refactored.react_orchestrator_flow import ReActOrchestratorFlow
 from .streaming.stream_types import StreamEventBuilder, AssistantMessageChunk, ToolCallStatus, StreamCallbackType
 from .streaming.stream_interface import StreamingSession
+
+# AI增强功能导入
+try:
+    from .ai_enhancement.integration import enhance_user_input, enhance_shared_dict
+    AI_ENHANCEMENT_AVAILABLE = True
+except ImportError:
+    AI_ENHANCEMENT_AVAILABLE = False
+
+logger = logging.getLogger(__name__)
 
 
 class StatelessGTPlanner:
@@ -44,7 +55,8 @@ class StatelessGTPlanner:
         user_input: str,
         context: AgentContext,
         streaming_session: StreamingSession,
-        language: Optional[str] = None
+        language: Optional[str] = None,
+        enable_ai_enhancement: bool = True
     ) -> AgentResult:
         """
         处理用户请求（纯函数，统一流式架构）
@@ -54,6 +66,7 @@ class StatelessGTPlanner:
             context: Agent上下文（只读，可能已压缩）
             streaming_session: 流式会话（必填）
             language: 语言选择，支持 'zh', 'en', 'ja', 'es', 'fr'（可选）
+            enable_ai_enhancement: 是否启用AI增强功能（默认True）
 
         Returns:
             处理结果对象
@@ -72,8 +85,51 @@ class StatelessGTPlanner:
                 )
             )
 
+            # AI增强：智能优化用户输入
+            enhanced_user_input = user_input
+            ai_enhancement_metadata = {}
+            
+            if enable_ai_enhancement and AI_ENHANCEMENT_AVAILABLE:
+                try:
+                    await streaming_session.emit_event(
+                        StreamEventBuilder.processing_status(
+                            streaming_session.session_id,
+                            "正在进行智能优化..."
+                        )
+                    )
+                    
+                    enhanced_user_input, ai_enhancement_metadata = await enhance_user_input(
+                        user_input, context, streaming_session, language
+                    )
+                    
+                    if enhanced_user_input != user_input:
+                        logger.info(f"AI enhancement applied: {len(user_input)} -> {len(enhanced_user_input)} chars")
+                        await streaming_session.emit_event(
+                            StreamEventBuilder.processing_status(
+                                streaming_session.session_id,
+                                "✨ 已应用智能优化"
+                            )
+                        )
+                    
+                except Exception as e:
+                    logger.warning(f"AI enhancement failed, using original input: {e}")
+                    enhanced_user_input = user_input
+                    ai_enhancement_metadata = {"error": str(e)}
+
             # 1. 使用工厂创建独立的pocketflow shared字典
-            shared = PocketFlowSharedFactory.create_shared_dict(user_input, context, language=language)
+            shared = PocketFlowSharedFactory.create_shared_dict(enhanced_user_input, context, language=language)
+
+            # AI增强：增强shared字典
+            if enable_ai_enhancement and AI_ENHANCEMENT_AVAILABLE:
+                try:
+                    shared = await enhance_shared_dict(shared)
+                except Exception as e:
+                    logger.warning(f"Shared dict enhancement failed: {e}")
+
+            # 添加AI增强元数据
+            shared["ai_enhancement_metadata"] = ai_enhancement_metadata
+            shared["original_user_input"] = user_input
+            shared["enhanced_user_input"] = enhanced_user_input
 
             # 2. 注入流式回调（统一流式架构）
             shared["streaming_session"] = streaming_session
